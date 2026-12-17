@@ -1,19 +1,23 @@
 import { useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowRight,
   Check,
+  CheckCircle2,
   Clock,
   Cpu,
   ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
+  Loader2,
   Plus,
   Rocket,
   ShieldCheck,
   Sparkles,
   Target,
+  Wifi,
   X,
 } from 'lucide-react';
 import { ThemeToggle } from '@/components/layout/ThemeToggle';
@@ -27,7 +31,13 @@ import {
 } from '@/data/presets';
 import { CEFR_DESCRIPTORS, getTargetLevel } from '@/lib/cefr';
 import { generateId } from '@/lib/id';
-import { AI_PROVIDERS_METADATA } from '@/services/ai';
+import {
+  AI_PROVIDERS_METADATA,
+  detectKeyProvider,
+  sanitizeApiKey,
+  testAIConnection,
+  type ConnectionTestResult,
+} from '@/services/ai';
 import type {
   AIProviderType,
   CEFRLevel,
@@ -54,6 +64,9 @@ export function OnboardingWizard() {
   // Step 4: Optional AI setup
   const [provider, setProvider] = useState<AIProviderType>('demo');
   const [apiKey, setApiKey] = useState('');
+  const [verifiedModel, setVerifiedModel] = useState<string | null>(null);
+  const [isTestingKey, setIsTestingKey] = useState(false);
+  const [keyTestResult, setKeyTestResult] = useState<ConnectionTestResult | null>(null);
   const [showKey, setShowKey] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -84,6 +97,41 @@ export function OnboardingWizard() {
     return true;
   };
 
+  const handleOnboardingKeyChange = (rawValue: string) => {
+    setApiKey(rawValue);
+    setKeyTestResult(null);
+    setVerifiedModel(null);
+    const detected = detectKeyProvider(rawValue);
+    if (detected && detected !== provider) {
+      setProvider(detected);
+    }
+  };
+
+  const handleTestKey = async () => {
+    const cleaned = sanitizeApiKey(apiKey);
+    setApiKey(cleaned);
+    setIsTestingKey(true);
+    setKeyTestResult(null);
+    try {
+      const detected = detectKeyProvider(cleaned);
+      const effectiveProvider =
+        provider !== 'demo' && detected && detected !== provider ? detected : provider;
+      if (effectiveProvider !== provider) setProvider(effectiveProvider);
+
+      const res = await testAIConnection({
+        provider: effectiveProvider,
+        apiKey: cleaned,
+        model: DEFAULT_AI_MODELS[effectiveProvider],
+      });
+      setKeyTestResult(res);
+      if (res.ok && res.resolvedModel) {
+        setVerifiedModel(res.resolvedModel);
+      }
+    } finally {
+      setIsTestingKey(false);
+    }
+  };
+
   const handleFinish = async () => {
     setIsSubmitting(true);
     try {
@@ -103,14 +151,20 @@ export function OnboardingWizard() {
         updatedAt: now,
       };
 
-      const effectiveProvider: AIProviderType =
-        provider !== 'demo' && !apiKey.trim() ? 'demo' : provider;
+      const cleanedKey = sanitizeApiKey(apiKey);
+      const detected = detectKeyProvider(cleanedKey);
+      const resolvedProvider: AIProviderType =
+        provider !== 'demo' && !cleanedKey
+          ? 'demo'
+          : provider !== 'demo' && detected
+            ? detected
+            : provider;
 
       await updateSettings({
         aiConfig: {
-          provider: effectiveProvider,
-          apiKey: effectiveProvider === 'demo' ? '' : apiKey.trim(),
-          model: DEFAULT_AI_MODELS[effectiveProvider],
+          provider: resolvedProvider,
+          apiKey: resolvedProvider === 'demo' ? '' : cleanedKey,
+          model: verifiedModel || DEFAULT_AI_MODELS[resolvedProvider],
         },
       });
       await saveProfile(newProfile);
@@ -482,25 +536,69 @@ export function OnboardingWizard() {
                       API anahtarı al <ExternalLink className="h-3 w-3" />
                     </a>
                   </div>
-                  <div className="relative">
-                    <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
-                    <input
-                      id="onboarding-api-key"
-                      type={showKey ? 'text' : 'password'}
-                      value={apiKey}
-                      onChange={(e) => setApiKey(e.target.value)}
-                      placeholder={provider === 'gemini' ? 'AIzaSy...' : 'sk-...'}
-                      autoComplete="off"
-                      className="w-full rounded-xl border border-zinc-200 bg-zinc-50 py-2.5 pl-9 pr-10 font-mono text-sm text-zinc-900 outline-none focus:border-brand-500 dark:border-zinc-800 dark:bg-surface-darkElevated dark:text-zinc-100"
-                    />
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <div className="relative flex-1">
+                      <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
+                      <input
+                        id="onboarding-api-key"
+                        type={showKey ? 'text' : 'password'}
+                        value={apiKey}
+                        onChange={(e) => handleOnboardingKeyChange(e.target.value)}
+                        placeholder={provider === 'gemini' ? 'AIzaSy...' : 'sk-...'}
+                        autoComplete="off"
+                        autoCapitalize="off"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        className="w-full rounded-xl border border-zinc-200 bg-zinc-50 py-2.5 pl-9 pr-10 font-mono text-sm text-zinc-900 outline-none focus:border-brand-500 dark:border-zinc-800 dark:bg-surface-darkElevated dark:text-zinc-100"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowKey((prev) => !prev)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200"
+                      >
+                        {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => setShowKey((prev) => !prev)}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200"
+                      disabled={isTestingKey || !apiKey.trim()}
+                      onClick={() => void handleTestKey()}
+                      className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border border-brand-500/40 bg-brand-500/10 px-4 py-2.5 text-xs font-semibold text-brand-600 transition hover:bg-brand-500/20 disabled:opacity-50 dark:text-brand-300"
                     >
-                      {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      {isTestingKey ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" /> Test...
+                        </>
+                      ) : (
+                        <>
+                          <Wifi className="h-3.5 w-3.5" /> Anahtarı Test Et
+                        </>
+                      )}
                     </button>
                   </div>
+                  {keyTestResult && (
+                    <div
+                      className={`flex items-start gap-2 rounded-xl border p-3 text-xs ${
+                        keyTestResult.ok
+                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                          : 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                      }`}
+                    >
+                      {keyTestResult.ok ? (
+                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                      ) : (
+                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                      )}
+                      <div className="min-w-0 space-y-1">
+                        <div className="font-medium">{keyTestResult.messageTr}</div>
+                        {keyTestResult.rawError && !keyTestResult.ok && (
+                          <div className="break-words font-mono text-[11px] opacity-80">
+                            Detay: {keyTestResult.rawError}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
                   <p className="flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
                     <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
                     Anahtar sadece cihazındaki yerel bellekte tutulur. Boş bırakırsan Demo Koç ile devam edilir.

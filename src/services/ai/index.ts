@@ -1,7 +1,15 @@
 import type { AIConfig, AIService } from '@/types';
 import { DemoAIProvider } from './demoProvider';
+import { sanitizeApiKey } from './diagnostics';
 import { GeminiAIProvider } from './geminiProvider';
 import { OpenAIAIProvider } from './openaiProvider';
+
+export {
+  detectKeyProvider,
+  sanitizeApiKey,
+  testAIConnection,
+  type ConnectionTestResult,
+} from './diagnostics';
 
 export type {
   AIService,
@@ -38,7 +46,7 @@ const demoSingleton = new DemoAIProvider();
  * Automatically falls back to DemoAIProvider if no API key is configured.
  */
 export function getAIService(config: AIConfig): AIService {
-  const key = config.apiKey.trim();
+  const key = sanitizeApiKey(config.apiKey);
 
   if (config.provider === 'gemini' && key) {
     return new GeminiAIProvider(key, config.model || AI_PROVIDERS_METADATA.gemini.defaultModel);

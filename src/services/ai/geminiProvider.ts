@@ -16,6 +16,7 @@ import type {
   WritingPromptItem,
 } from '@/types';
 import { clampScore, normalizeErrorCategory, parseAIJson } from './jsonParser';
+import { sanitizeApiKey } from './diagnostics';
 import {
   buildEvaluateWritingPrompt,
   buildMicroReadingPrompt,
@@ -40,30 +41,38 @@ interface GeminiResponse {
   };
 }
 
+const FALLBACK_GEMINI_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
+  'gemini-2.0-flash-lite',
+];
+
 export class GeminiAIProvider implements AIService {
   readonly providerName = 'Google Gemini API';
   private readonly apiKey: string;
   private readonly model: string;
 
   constructor(apiKey: string, model = 'gemini-2.5-flash') {
-    this.apiKey = apiKey;
-    this.model = model;
+    this.apiKey = sanitizeApiKey(apiKey);
+    this.model = model.trim() || 'gemini-2.5-flash';
   }
 
-  private async callGemini(
+  private async requestModel(
+    modelName: string,
     systemInstruction: string,
     contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }>,
     expectJson: boolean
-  ): Promise<string> {
+  ): Promise<{ ok: boolean; status: number; text: string; errorMessage: string }> {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      this.model
+      modelName
     )}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
 
     const response = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        system_instruction: { parts: [{ text: systemInstruction }] },
+        systemInstruction: { parts: [{ text: systemInstruction }] },
         contents,
         generationConfig: {
           temperature: expectJson ? 0.5 : 0.75,
@@ -72,11 +81,22 @@ export class GeminiAIProvider implements AIService {
       }),
     });
 
-    const data = (await response.json()) as GeminiResponse;
+    const rawBody = await response.text();
+    let data: GeminiResponse = {};
+    try {
+      data = JSON.parse(rawBody) as GeminiResponse;
+    } catch {
+      // Non-JSON error body
+    }
+
     if (!response.ok) {
-      throw new Error(
-        data.error?.message ?? `Gemini API hatası (HTTP ${response.status})`
-      );
+      return {
+        ok: false,
+        status: response.status,
+        text: '',
+        errorMessage:
+          data.error?.message || rawBody.slice(0, 220) || `HTTP ${response.status}`,
+      };
     }
 
     const text =
@@ -86,10 +106,48 @@ export class GeminiAIProvider implements AIService {
         .trim() ?? '';
 
     if (!text) {
-      throw new Error('Gemini API boş yanıt döndürdü.');
+      return {
+        ok: false,
+        status: 500,
+        text: '',
+        errorMessage: 'Gemini API boş yanıt döndürdü.',
+      };
     }
 
-    return text;
+    return { ok: true, status: response.status, text, errorMessage: '' };
+  }
+
+  private async callGemini(
+    systemInstruction: string,
+    contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }>,
+    expectJson: boolean
+  ): Promise<string> {
+    const modelsToTry = [
+      this.model,
+      ...FALLBACK_GEMINI_MODELS.filter((m) => m !== this.model),
+    ];
+
+    let lastError = 'Gemini API yanıt vermedi.';
+
+    for (const modelName of modelsToTry) {
+      const result = await this.requestModel(
+        modelName,
+        systemInstruction,
+        contents,
+        expectJson
+      );
+      if (result.ok) {
+        return result.text;
+      }
+
+      lastError = result.errorMessage;
+      // Retry fallback models only if this specific model is unavailable (404) or quota-limited (429)
+      if (result.status !== 404 && result.status !== 429) {
+        break;
+      }
+    }
+
+    throw new Error(lastError);
   }
 
   async generateMicroReading(

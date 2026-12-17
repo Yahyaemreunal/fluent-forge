@@ -16,6 +16,7 @@ import type {
   WritingPromptItem,
 } from '@/types';
 import { clampScore, normalizeErrorCategory, parseAIJson } from './jsonParser';
+import { sanitizeApiKey } from './diagnostics';
 import {
   buildEvaluateWritingPrompt,
   buildMicroReadingPrompt,
@@ -42,8 +43,8 @@ export class OpenAIAIProvider implements AIService {
   private readonly model: string;
 
   constructor(apiKey: string, model = 'gpt-4o-mini') {
-    this.apiKey = apiKey;
-    this.model = model;
+    this.apiKey = sanitizeApiKey(apiKey);
+    this.model = model.trim() || 'gpt-4o-mini';
   }
 
   private async callOpenAI(
@@ -64,10 +65,17 @@ export class OpenAIAIProvider implements AIService {
       }),
     });
 
-    const data = (await response.json()) as OpenAIResponse;
+    const rawBody = await response.text();
+    let data: OpenAIResponse = {};
+    try {
+      data = JSON.parse(rawBody) as OpenAIResponse;
+    } catch {
+      // Non-JSON error body
+    }
+
     if (!response.ok) {
       throw new Error(
-        data.error?.message ?? `OpenAI API hatası (HTTP ${response.status})`
+        data.error?.message || rawBody.slice(0, 220) || `OpenAI API hatası (HTTP ${response.status})`
       );
     }
 

@@ -1,12 +1,15 @@
-import { useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
+  AlertCircle,
   Check,
+  CheckCircle2,
   Cpu,
   Download,
   ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
+  Loader2,
   Plus,
   ShieldCheck,
   Sliders,
@@ -14,6 +17,7 @@ import {
   Upload,
   User,
   Volume2,
+  Wifi,
   X,
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
@@ -25,7 +29,13 @@ import {
   LEARNING_GOAL_OPTIONS,
 } from '@/data/presets';
 import { CEFR_DESCRIPTORS, getTargetLevel } from '@/lib/cefr';
-import { AI_PROVIDERS_METADATA } from '@/services/ai';
+import {
+  AI_PROVIDERS_METADATA,
+  detectKeyProvider,
+  sanitizeApiKey,
+  testAIConnection,
+  type ConnectionTestResult,
+} from '@/services/ai';
 import type { AppBackupPayload } from '@/services/storage';
 import type {
   AIProviderType,
@@ -38,7 +48,12 @@ import type {
 } from '@/types';
 
 const MODEL_SUGGESTIONS: Record<AIProviderType, string[]> = {
-  gemini: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
+  gemini: [
+    'gemini-2.5-flash',
+    'gemini-2.5-flash-lite',
+    'gemini-2.0-flash',
+    'gemini-2.5-pro',
+  ],
   openai: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini'],
   demo: ['local-offline-coach'],
 };
@@ -58,8 +73,18 @@ export function SettingsView() {
   const [provider, setProvider] = useState<AIProviderType>(settings.aiConfig.provider);
   const [apiKey, setApiKey] = useState(settings.aiConfig.apiKey);
   const [model, setModel] = useState(settings.aiConfig.model);
+  const [discoveredModels, setDiscoveredModels] = useState<string[]>([]);
   const [showKey, setShowKey] = useState(false);
   const [aiSavedToast, setAiSavedToast] = useState(false);
+  const [isTestingAI, setIsTestingAI] = useState(false);
+  const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
+  const [autoSwitchNotice, setAutoSwitchNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setProvider(settings.aiConfig.provider);
+    setApiKey(settings.aiConfig.apiKey);
+    setModel(settings.aiConfig.model);
+  }, [settings.aiConfig.provider, settings.aiConfig.apiKey, settings.aiConfig.model]);
 
   // Profile local state
   const [displayName, setDisplayName] = useState(profile?.displayName ?? '');
@@ -89,13 +114,101 @@ export function SettingsView() {
   const handleProviderSelect = (nextProvider: AIProviderType) => {
     setProvider(nextProvider);
     setModel(DEFAULT_AI_MODELS[nextProvider]);
+    setTestResult(null);
+    setAutoSwitchNotice(null);
+  };
+
+  const handleApiKeyChange = (rawValue: string) => {
+    setApiKey(rawValue);
+    setTestResult(null);
+    const detected = detectKeyProvider(rawValue);
+    if (detected && detected !== provider) {
+      setProvider(detected);
+      setModel(DEFAULT_AI_MODELS[detected]);
+      setAutoSwitchNotice(
+        detected === 'gemini'
+          ? 'Google Gemini anahtarı algılandı — sağlayıcı otomatik Gemini olarak seçildi.'
+          : 'OpenAI anahtarı algılandı — sağlayıcı otomatik OpenAI olarak seçildi.'
+      );
+    } else {
+      setAutoSwitchNotice(null);
+    }
+  };
+
+  const handleTestAndSaveAI = async () => {
+    const cleanedKey = sanitizeApiKey(apiKey);
+    const detected = detectKeyProvider(cleanedKey);
+    const effectiveProvider: AIProviderType =
+      provider !== 'demo' && detected && detected !== provider
+        ? detected
+        : provider;
+    const effectiveModel =
+      effectiveProvider !== provider
+        ? DEFAULT_AI_MODELS[effectiveProvider]
+        : model.trim() || DEFAULT_AI_MODELS[effectiveProvider];
+
+    setProvider(effectiveProvider);
+    setApiKey(cleanedKey);
+
+    if (effectiveProvider === 'demo') {
+      await updateSettings({
+        aiConfig: {
+          provider: 'demo',
+          apiKey: '',
+          model: DEFAULT_AI_MODELS.demo,
+        },
+      });
+      setTestResult({
+        ok: true,
+        messageTr: 'Çevrimdışı Demo Koç kaydedildi.',
+      });
+      setAiSavedToast(true);
+      window.setTimeout(() => setAiSavedToast(false), 2200);
+      return;
+    }
+
+    setIsTestingAI(true);
+    setTestResult(null);
+    try {
+      const result = await testAIConnection({
+        provider: effectiveProvider,
+        apiKey: cleanedKey,
+        model: effectiveModel,
+      });
+
+      setTestResult(result);
+      if (result.availableModels && result.availableModels.length > 0) {
+        setDiscoveredModels(result.availableModels);
+      }
+
+      const finalModel = result.resolvedModel || effectiveModel;
+      setModel(finalModel);
+
+      // Save even if user wants to keep their key after seeing diagnostics,
+      // and definitely save on success with the verified working model.
+      if (result.ok) {
+        await updateSettings({
+          aiConfig: {
+            provider: effectiveProvider,
+            apiKey: cleanedKey,
+            model: finalModel,
+          },
+        });
+        setAiSavedToast(true);
+        window.setTimeout(() => setAiSavedToast(false), 2500);
+      }
+    } finally {
+      setIsTestingAI(false);
+    }
   };
 
   const handleSaveAI = async () => {
+    const cleanedKey = sanitizeApiKey(apiKey);
+    setApiKey(cleanedKey);
     await updateSettings({
       aiConfig: {
         provider,
-        apiKey: apiKey.trim(),
+        apiKey: provider === 'demo' ? '' : cleanedKey,
         model: model.trim() || DEFAULT_AI_MODELS[provider],
       },
     });
@@ -260,9 +373,12 @@ export function SettingsView() {
                   id="ai-api-key"
                   type={showKey ? 'text' : 'password'}
                   value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
+                  onChange={(e) => handleApiKeyChange(e.target.value)}
                   placeholder={provider === 'gemini' ? 'AIzaSy...' : 'sk-...'}
                   autoComplete="off"
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  spellCheck={false}
                   className="w-full rounded-xl border border-zinc-200 bg-zinc-50 py-2.5 pl-9 pr-10 font-mono text-sm text-zinc-900 outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 dark:border-zinc-800 dark:bg-surface-darkElevated dark:text-zinc-100"
                 />
                 <button
@@ -289,7 +405,13 @@ export function SettingsView() {
                 onChange={(e) => setModel(e.target.value)}
                 className="mt-1.5 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2.5 font-mono text-sm text-zinc-900 outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 dark:border-zinc-800 dark:bg-surface-darkElevated dark:text-zinc-100"
               >
-                {MODEL_SUGGESTIONS[provider].map((m) => (
+                {Array.from(
+                  new Set([
+                    model,
+                    ...MODEL_SUGGESTIONS[provider],
+                    ...(provider === 'gemini' ? discoveredModels : []),
+                  ].filter(Boolean))
+                ).map((m) => (
                   <option key={m} value={m}>
                     {m}
                   </option>
@@ -299,24 +421,75 @@ export function SettingsView() {
           </div>
         )}
 
+        {autoSwitchNotice && (
+          <div className="mt-3 rounded-xl border border-sky-500/30 bg-sky-500/10 px-3.5 py-2 text-xs text-sky-700 dark:text-sky-300">
+            {autoSwitchNotice}
+          </div>
+        )}
+
+        {testResult && (
+          <div
+            className={`mt-4 flex items-start gap-2.5 rounded-xl border p-3.5 text-xs ${
+              testResult.ok
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                : 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+            }`}
+          >
+            {testResult.ok ? (
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+            ) : (
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            )}
+            <div className="min-w-0 space-y-1">
+              <div className="font-medium">{testResult.messageTr}</div>
+              {testResult.rawError && !testResult.ok && (
+                <div className="break-words font-mono text-[11px] opacity-80">
+                  Detay: {testResult.rawError}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-zinc-50 px-3.5 py-2.5 text-xs text-zinc-600 dark:bg-surface-darkElevated dark:text-zinc-400">
           <span className="flex items-center gap-2">
             <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-500" />
-            API anahtarın yalnızca tarayıcının yerel belleğinde saklanır ve sadece seçtiğin resmi API uç noktasına gider.
+            API anahtarın yalnızca cihazının yerel belleğinde saklanır.
           </span>
-          <button
-            type="button"
-            onClick={() => void handleSaveAI()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-brand-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-brand-500"
-          >
-            {aiSavedToast ? (
-              <>
-                <Check className="h-3.5 w-3.5" /> Kaydedildi
-              </>
-            ) : (
-              'AI Ayarlarını Kaydet'
+          <div className="flex flex-wrap items-center gap-2">
+            {provider !== 'demo' && (
+              <button
+                type="button"
+                disabled={isTestingAI}
+                onClick={() => void handleSaveAI()}
+                className="rounded-xl border border-zinc-200 px-3 py-2 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                Sadece Kaydet
+              </button>
             )}
-          </button>
+            <button
+              type="button"
+              disabled={isTestingAI}
+              onClick={() => void handleTestAndSaveAI()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-brand-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-brand-500 disabled:opacity-60"
+            >
+              {isTestingAI ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Test Ediliyor...
+                </>
+              ) : aiSavedToast ? (
+                <>
+                  <Check className="h-3.5 w-3.5" /> Kaydedildi
+                </>
+              ) : provider === 'demo' ? (
+                'Demo Koçu Kaydet'
+              ) : (
+                <>
+                  <Wifi className="h-3.5 w-3.5" /> Test Et &amp; Kaydet
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </section>
 
