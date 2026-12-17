@@ -1,0 +1,674 @@
+import { useRef, useState, type ChangeEvent } from 'react';
+import {
+  Check,
+  Cpu,
+  Download,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Plus,
+  ShieldCheck,
+  Sliders,
+  Trash2,
+  Upload,
+  User,
+  Volume2,
+  X,
+} from 'lucide-react';
+import { useApp } from '@/context/AppContext';
+import {
+  CEFR_OPTIONS,
+  DAILY_GOAL_OPTIONS,
+  DEFAULT_AI_MODELS,
+  INTEREST_TOPIC_OPTIONS,
+  LEARNING_GOAL_OPTIONS,
+} from '@/data/presets';
+import { CEFR_DESCRIPTORS, getTargetLevel } from '@/lib/cefr';
+import { AI_PROVIDERS_METADATA } from '@/services/ai';
+import type { AppBackupPayload } from '@/services/storage';
+import type {
+  AIProviderType,
+  CEFRLevel,
+  DailyGoalMinutes,
+  InterestTopic,
+  LearningGoal,
+  ThemeMode,
+  TTSPlaybackRate,
+} from '@/types';
+
+const MODEL_SUGGESTIONS: Record<AIProviderType, string[]> = {
+  gemini: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
+  openai: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini'],
+  demo: ['local-offline-coach'],
+};
+
+export function SettingsView() {
+  const {
+    profile,
+    settings,
+    saveProfile,
+    updateSettings,
+    exportBackup,
+    importBackup,
+    resetAllData,
+  } = useApp();
+
+  // AI settings local state
+  const [provider, setProvider] = useState<AIProviderType>(settings.aiConfig.provider);
+  const [apiKey, setApiKey] = useState(settings.aiConfig.apiKey);
+  const [model, setModel] = useState(settings.aiConfig.model);
+  const [showKey, setShowKey] = useState(false);
+  const [aiSavedToast, setAiSavedToast] = useState(false);
+
+  // Profile local state
+  const [displayName, setDisplayName] = useState(profile?.displayName ?? '');
+  const [currentLevel, setCurrentLevel] = useState<CEFRLevel>(
+    profile?.currentLevel ?? 'B1'
+  );
+  const [primaryGoal, setPrimaryGoal] = useState<LearningGoal>(
+    profile?.primaryGoal ?? 'daily_conversation'
+  );
+  const [dailyGoalMinutes, setDailyGoalMinutes] = useState<DailyGoalMinutes>(
+    profile?.dailyGoalMinutes ?? 30
+  );
+  const [interests, setInterests] = useState<InterestTopic[]>(
+    profile?.interests ?? ['technology']
+  );
+  const [customInterests, setCustomInterests] = useState<string[]>(
+    profile?.customInterests ?? []
+  );
+  const [customInterestDraft, setCustomInterestDraft] = useState('');
+  const [profileSavedToast, setProfileSavedToast] = useState(false);
+
+  // Data management state
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [dataMessage, setDataMessage] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleProviderSelect = (nextProvider: AIProviderType) => {
+    setProvider(nextProvider);
+    setModel(DEFAULT_AI_MODELS[nextProvider]);
+  };
+
+  const handleSaveAI = async () => {
+    await updateSettings({
+      aiConfig: {
+        provider,
+        apiKey: apiKey.trim(),
+        model: model.trim() || DEFAULT_AI_MODELS[provider],
+      },
+    });
+    setAiSavedToast(true);
+    window.setTimeout(() => setAiSavedToast(false), 2200);
+  };
+
+  const toggleInterest = (topic: InterestTopic) => {
+    setInterests((prev) => {
+      if (prev.includes(topic)) {
+        if (prev.length === 1 && customInterests.length === 0) return prev;
+        return prev.filter((item) => item !== topic);
+      }
+      return [...prev, topic];
+    });
+  };
+
+  const handleAddCustomInterest = () => {
+    const trimmed = customInterestDraft.trim();
+    if (!trimmed) return;
+    if (!customInterests.some((item) => item.toLowerCase() === trimmed.toLowerCase())) {
+      setCustomInterests((prev) => [...prev, trimmed]);
+    }
+    setCustomInterestDraft('');
+  };
+
+  const handleSaveProfile = async () => {
+    if (!profile) return;
+    await saveProfile({
+      ...profile,
+      displayName: displayName.trim() || 'Öğrenci',
+      currentLevel,
+      targetLevel: getTargetLevel(currentLevel),
+      primaryGoal,
+      dailyGoalMinutes,
+      interests: interests.length > 0 ? interests : ['technology'],
+      customInterests,
+    });
+    setProfileSavedToast(true);
+    window.setTimeout(() => setProfileSavedToast(false), 2200);
+  };
+
+  const handleExport = async () => {
+    const payload = await exportBackup();
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `fluentforge-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+    setDataMessage('Yedek dosyası indirildi.');
+  };
+
+  const handleImportFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as AppBackupPayload;
+      if (parsed.schemaVersion !== 1 || !parsed.settings) {
+        setDataMessage('Geçersiz yedek dosyası formatı.');
+        return;
+      }
+      await importBackup(parsed);
+      setDataMessage('Yedek başarıyla geri yüklendi.');
+    } catch {
+      setDataMessage('Yedek dosyası okunamadı.');
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleReset = async () => {
+    await resetAllData();
+    setConfirmReset(false);
+  };
+
+  const targetLevel = getTargetLevel(currentLevel);
+
+  return (
+    <div className="space-y-8">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight text-zinc-900 dark:text-white">
+          Ayarlar
+        </h1>
+        <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
+          Yapay zekâ bağlantını, i+1 öğrenme profilini, ses hızını ve yerel verilerini buradan yönet.
+        </p>
+      </div>
+
+      {/* 1. AI Engine & API Key */}
+      <section className="rounded-2xl border border-zinc-200/80 bg-white p-6 shadow-sm dark:border-zinc-800/80 dark:bg-surface-darkCard">
+        <div className="flex items-start justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-brand-500/15 text-brand-500 dark:text-brand-400">
+              <Cpu className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-semibold text-zinc-900 dark:text-white">
+                Yapay Zekâ Motoru &amp; API Anahtarı
+              </h2>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                Günlük i+1 metinler, 3&apos;lü yazma analizi ve canlı roleplay için sağlayıcı seç.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-5 grid gap-3 sm:grid-cols-3">
+          {(['gemini', 'openai', 'demo'] as AIProviderType[]).map((item) => {
+            const meta = AI_PROVIDERS_METADATA[item];
+            const selected = provider === item;
+            return (
+              <button
+                key={item}
+                type="button"
+                onClick={() => handleProviderSelect(item)}
+                className={`rounded-xl border p-3.5 text-left transition ${
+                  selected
+                    ? 'border-brand-500 bg-brand-500/10 ring-1 ring-brand-500/40'
+                    : 'border-zinc-200 hover:border-zinc-300 dark:border-zinc-800 dark:hover:border-zinc-700'
+                }`}
+              >
+                <div className="text-sm font-semibold text-zinc-900 dark:text-white">
+                  {meta.label}
+                </div>
+                <div className="mt-1 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                  {meta.defaultModel}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        {provider !== 'demo' && (
+          <div className="mt-5 grid gap-4 sm:grid-cols-2">
+            <div>
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="ai-api-key"
+                  className="text-xs font-medium text-zinc-700 dark:text-zinc-300"
+                >
+                  API Anahtarı
+                </label>
+                {AI_PROVIDERS_METADATA[provider].docsUrl && (
+                  <a
+                    href={AI_PROVIDERS_METADATA[provider].docsUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-medium text-brand-600 hover:underline dark:text-brand-400"
+                  >
+                    Anahtar al <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
+              </div>
+              <div className="relative mt-1.5">
+                <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
+                <input
+                  id="ai-api-key"
+                  type={showKey ? 'text' : 'password'}
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  placeholder={provider === 'gemini' ? 'AIzaSy...' : 'sk-...'}
+                  autoComplete="off"
+                  className="w-full rounded-xl border border-zinc-200 bg-zinc-50 py-2.5 pl-9 pr-10 font-mono text-sm text-zinc-900 outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 dark:border-zinc-800 dark:bg-surface-darkElevated dark:text-zinc-100"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowKey((prev) => !prev)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200"
+                  aria-label={showKey ? 'Anahtarı gizle' : 'Anahtarı göster'}
+                >
+                  {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="ai-model"
+                className="text-xs font-medium text-zinc-700 dark:text-zinc-300"
+              >
+                Model
+              </label>
+              <select
+                id="ai-model"
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+                className="mt-1.5 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2.5 font-mono text-sm text-zinc-900 outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 dark:border-zinc-800 dark:bg-surface-darkElevated dark:text-zinc-100"
+              >
+                {MODEL_SUGGESTIONS[provider].map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        )}
+
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-zinc-50 px-3.5 py-2.5 text-xs text-zinc-600 dark:bg-surface-darkElevated dark:text-zinc-400">
+          <span className="flex items-center gap-2">
+            <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-500" />
+            API anahtarın yalnızca tarayıcının yerel belleğinde saklanır ve sadece seçtiğin resmi API uç noktasına gider.
+          </span>
+          <button
+            type="button"
+            onClick={() => void handleSaveAI()}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-brand-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-brand-500"
+          >
+            {aiSavedToast ? (
+              <>
+                <Check className="h-3.5 w-3.5" /> Kaydedildi
+              </>
+            ) : (
+              'AI Ayarlarını Kaydet'
+            )}
+          </button>
+        </div>
+      </section>
+
+      {/* 2. Learner Profile */}
+      {profile && (
+        <section className="rounded-2xl border border-zinc-200/80 bg-white p-6 shadow-sm dark:border-zinc-800/80 dark:bg-surface-darkCard">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-500/15 text-sky-500 dark:text-sky-400">
+              <User className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-semibold text-zinc-900 dark:text-white">
+                Öğrenme Profili &amp; i+1 Hedefi
+              </h2>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                Günlük görevler bu profildeki seviye, amaç ve ilgi alanlarına göre uyarlanır.
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-5 grid gap-5 sm:grid-cols-2">
+            <div>
+              <label
+                htmlFor="profile-name"
+                className="text-xs font-medium text-zinc-700 dark:text-zinc-300"
+              >
+                Görünen İsim
+              </label>
+              <input
+                id="profile-name"
+                type="text"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder="Adın"
+                className="mt-1.5 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-900 outline-none focus:border-brand-500 dark:border-zinc-800 dark:bg-surface-darkElevated dark:text-zinc-100"
+              />
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                <span>Mevcut Seviye</span>
+                <span className="text-brand-600 dark:text-brand-400">
+                  Hedef (i+1): {targetLevel}
+                </span>
+              </div>
+              <div className="mt-1.5 grid grid-cols-4 gap-2">
+                {CEFR_OPTIONS.map((lvl) => (
+                  <button
+                    key={lvl}
+                    type="button"
+                    onClick={() => setCurrentLevel(lvl)}
+                    className={`rounded-xl border py-2 text-sm font-semibold transition ${
+                      currentLevel === lvl
+                        ? 'border-brand-500 bg-brand-600 text-white'
+                        : 'border-zinc-200 text-zinc-700 hover:border-zinc-300 dark:border-zinc-800 dark:text-zinc-300 dark:hover:border-zinc-700'
+                    }`}
+                  >
+                    {lvl}
+                  </button>
+                ))}
+              </div>
+              <p className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                {CEFR_DESCRIPTORS[currentLevel].iPlusOneHintTr}
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-5 grid gap-5 sm:grid-cols-2">
+            <div>
+              <label
+                htmlFor="profile-goal"
+                className="text-xs font-medium text-zinc-700 dark:text-zinc-300"
+              >
+                Ana Hedef
+              </label>
+              <select
+                id="profile-goal"
+                value={primaryGoal}
+                onChange={(e) => setPrimaryGoal(e.target.value as LearningGoal)}
+                className="mt-1.5 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-900 outline-none focus:border-brand-500 dark:border-zinc-800 dark:bg-surface-darkElevated dark:text-zinc-100"
+              >
+                {LEARNING_GOAL_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.labelTr}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                Günlük Hedef Süre
+              </span>
+              <div className="mt-1.5 grid grid-cols-3 gap-2">
+                {DAILY_GOAL_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setDailyGoalMinutes(opt.value)}
+                    className={`rounded-xl border py-2 text-sm font-semibold transition ${
+                      dailyGoalMinutes === opt.value
+                        ? 'border-brand-500 bg-brand-500/15 text-brand-600 dark:text-brand-300'
+                        : 'border-zinc-200 text-zinc-600 hover:border-zinc-300 dark:border-zinc-800 dark:text-zinc-300'
+                    }`}
+                  >
+                    {opt.value} dk
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Interests */}
+          <div className="mt-5">
+            <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+              İlgi Alanları
+            </span>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {INTEREST_TOPIC_OPTIONS.map((topic) => {
+                const active = interests.includes(topic.value);
+                return (
+                  <button
+                    key={topic.value}
+                    type="button"
+                    onClick={() => toggleInterest(topic.value)}
+                    className={`rounded-full border px-3 py-1.5 text-xs font-medium transition ${
+                      active
+                        ? 'border-brand-500 bg-brand-500/15 text-brand-600 dark:text-brand-300'
+                        : 'border-zinc-200 text-zinc-600 hover:border-zinc-300 dark:border-zinc-800 dark:text-zinc-400'
+                    }`}
+                  >
+                    {topic.labelTr}
+                  </button>
+                );
+              })}
+              {customInterests.map((item) => (
+                <span
+                  key={item}
+                  className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-300"
+                >
+                  {item}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCustomInterests((prev) => prev.filter((c) => c !== item))
+                    }
+                    aria-label={`${item} etiketini kaldır`}
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+
+            <div className="mt-3 flex gap-2">
+              <input
+                type="text"
+                value={customInterestDraft}
+                onChange={(e) => setCustomInterestDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddCustomInterest();
+                  }
+                }}
+                placeholder="Özel ilgi alanı ekle (örn: Gömülü Sistemler, Mimari...)"
+                className="flex-1 rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-900 outline-none focus:border-brand-500 dark:border-zinc-800 dark:bg-surface-darkElevated dark:text-zinc-100"
+              />
+              <button
+                type="button"
+                onClick={handleAddCustomInterest}
+                className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 px-3 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800"
+              >
+                <Plus className="h-3.5 w-3.5" /> Ekle
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-5 flex justify-end">
+            <button
+              type="button"
+              onClick={() => void handleSaveProfile()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-brand-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-brand-500"
+            >
+              {profileSavedToast ? (
+                <>
+                  <Check className="h-3.5 w-3.5" /> Profil Güncellendi
+                </>
+              ) : (
+                'Profili Kaydet'
+              )}
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* 3. Appearance & Audio Preferences */}
+      <section className="rounded-2xl border border-zinc-200/80 bg-white p-6 shadow-sm dark:border-zinc-800/80 dark:bg-surface-darkCard">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-500 dark:text-emerald-400">
+            <Sliders className="h-5 w-5" />
+          </div>
+          <div>
+            <h2 className="text-base font-semibold text-zinc-900 dark:text-white">
+              Görünüm &amp; Ses Tercihleri
+            </h2>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              Tema, varsayılan dinleme hızı ve otomatik SRS ekleme davranışı.
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-5 grid gap-5 sm:grid-cols-2">
+          <div>
+            <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+              Tema
+            </span>
+            <div className="mt-2 grid grid-cols-3 gap-2">
+              {(
+                [
+                  { value: 'dark', label: 'Koyu' },
+                  { value: 'light', label: 'Açık' },
+                  { value: 'system', label: 'Sistem' },
+                ] as Array<{ value: ThemeMode; label: string }>
+              ).map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => void updateSettings({ theme: opt.value })}
+                  className={`rounded-xl border py-2 text-xs font-semibold transition ${
+                    settings.theme === opt.value
+                      ? 'border-brand-500 bg-brand-500/15 text-brand-600 dark:text-brand-300'
+                      : 'border-zinc-200 text-zinc-600 dark:border-zinc-800 dark:text-zinc-400'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <span className="flex items-center gap-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-300">
+              <Volume2 className="h-3.5 w-3.5" /> Varsayılan Dinleme Hızı (TTS)
+            </span>
+            <div className="mt-2 grid grid-cols-3 gap-2">
+              {([0.75, 1, 1.25] as TTSPlaybackRate[]).map((rate) => (
+                <button
+                  key={rate}
+                  type="button"
+                  onClick={() => void updateSettings({ ttsRate: rate })}
+                  className={`rounded-xl border py-2 text-xs font-semibold transition ${
+                    settings.ttsRate === rate
+                      ? 'border-brand-500 bg-brand-500/15 text-brand-600 dark:text-brand-300'
+                      : 'border-zinc-200 text-zinc-600 dark:border-zinc-800 dark:text-zinc-400'
+                  }`}
+                >
+                  {rate}x
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <label className="mt-5 flex cursor-pointer items-center justify-between gap-4 rounded-xl border border-zinc-200/80 p-3.5 dark:border-zinc-800">
+          <div>
+            <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+              Hataları Otomatik SRS Bankasına Ekle
+            </div>
+            <div className="text-xs text-zinc-500 dark:text-zinc-400">
+              Açık olduğunda yazma analizinde tespit edilen gramer hataları tek tık beklemeden SRS kartına dönüşür.
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={settings.autoAddMistakesToSRS}
+            onChange={(e) =>
+              void updateSettings({ autoAddMistakesToSRS: e.target.checked })
+            }
+            className="h-4 w-4 accent-brand-600"
+          />
+        </label>
+      </section>
+
+      {/* 4. Data Backup & Portability */}
+      <section className="rounded-2xl border border-zinc-200/80 bg-white p-6 shadow-sm dark:border-zinc-800/80 dark:bg-surface-darkCard">
+        <h2 className="text-base font-semibold text-zinc-900 dark:text-white">
+          Veri Yönetimi &amp; Yedekleme
+        </h2>
+        <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+          Verilerin şu an cihazında (LocalStorage) tutulur. İstediğin zaman JSON yedeği alabilir veya yeni bir cihaza aktarabilirsin.
+        </p>
+
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={() => void handleExport()}
+            className="inline-flex items-center gap-2 rounded-xl border border-zinc-200 px-3.5 py-2 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <Download className="h-4 w-4" /> JSON Dışa Aktar
+          </button>
+
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex items-center gap-2 rounded-xl border border-zinc-200 px-3.5 py-2 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <Upload className="h-4 w-4" /> JSON İçe Aktar
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="application/json"
+            onChange={(e) => void handleImportFile(e)}
+            className="hidden"
+          />
+
+          {!confirmReset ? (
+            <button
+              type="button"
+              onClick={() => setConfirmReset(true)}
+              className="ml-auto inline-flex items-center gap-2 rounded-xl border border-rose-500/30 px-3.5 py-2 text-xs font-medium text-rose-600 transition hover:bg-rose-500/10 dark:text-rose-400"
+            >
+              <Trash2 className="h-4 w-4" /> Tüm Verileri Sıfırla
+            </button>
+          ) : (
+            <div className="ml-auto flex items-center gap-2">
+              <span className="text-xs text-rose-500">Emin misin?</span>
+              <button
+                type="button"
+                onClick={() => void handleReset()}
+                className="rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-500"
+              >
+                Evet, Sıfırla
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmReset(false)}
+                className="rounded-xl border border-zinc-300 px-3 py-1.5 text-xs font-medium dark:border-zinc-700"
+              >
+                Vazgeç
+              </button>
+            </div>
+          )}
+        </div>
+
+        {dataMessage && (
+          <p className="mt-3 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+            {dataMessage}
+          </p>
+        )}
+      </section>
+    </div>
+  );
+}
