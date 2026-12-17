@@ -28,6 +28,7 @@ import {
 
 interface GeminiPart {
   text?: string;
+  thought?: boolean;
 }
 
 interface GeminiResponse {
@@ -44,6 +45,9 @@ interface GeminiResponse {
 const FALLBACK_GEMINI_MODELS = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
+  'gemini-flash-latest',
+  'gemini-flash-lite-latest',
+  'gemini-3-flash-preview',
   'gemini-2.0-flash',
   'gemini-2.0-flash-lite',
 ];
@@ -101,7 +105,8 @@ export class GeminiAIProvider implements AIService {
 
     const text =
       data.candidates?.[0]?.content?.parts
-        ?.map((part) => part.text ?? '')
+        ?.filter((part) => !part.thought)
+        .map((part) => part.text ?? '')
         .join('')
         .trim() ?? '';
 

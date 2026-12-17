@@ -28,11 +28,38 @@ export interface ConnectionTestResult {
 const PREFERRED_GEMINI_MODELS = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
+  'gemini-flash-latest',
+  'gemini-flash-lite-latest',
+  'gemini-3-flash-preview',
   'gemini-2.0-flash',
   'gemini-2.0-flash-lite',
   'gemini-2.5-pro',
+  'gemini-pro-latest',
   'gemini-1.5-flash',
+  'gemini-1.5-flash-latest',
 ];
+
+/** Excludes audio-only TTS, image generation, embedding, live, and specialized non-text models. */
+const EXCLUDED_MODEL_PATTERNS = [
+  'tts',
+  'audio',
+  'image',
+  'imagen',
+  'veo',
+  'embedding',
+  'aqa',
+  'live',
+  'robotics',
+  'computer-use',
+  'deep-research',
+  'vision-only',
+];
+
+export function isTextGeminiModel(modelName: string): boolean {
+  const lower = modelName.toLowerCase();
+  if (!lower.startsWith('gemini-')) return false;
+  return !EXCLUDED_MODEL_PATTERNS.some((token) => lower.includes(token));
+}
 
 function translateApiErrorTr(
   provider: 'gemini' | 'openai',
@@ -61,7 +88,7 @@ function translateApiErrorTr(
     status === 429
   ) {
     return provider === 'gemini'
-      ? 'Gemini API kota / kullanım limiti aşıldı (HTTP 429). Farklı bir Flash modeli (örn: gemini-2.0-flash veya gemini-2.5-flash-lite) dene ya da AI Studio kota durumunu kontrol et.'
+      ? 'API anahtarın geçerli, ancak Google Gemini ücretsiz/günlük kullanım kotası şu an dolu görünüyor (HTTP 429). Biraz sonra tekrar deneyebilir veya Google AI Studio kota ekranını kontrol edebilirsin.'
       : 'OpenAI hesabında aktif API kredisi/bakiyesi yok (insufficient_quota). OpenAI API, ChatGPT Plus aboneliğinden ayrı faturalandırılır; ücretsiz kullanım için Google Gemini API seçebilirsin.';
   }
 
@@ -109,7 +136,7 @@ async function pingGeminiModel(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       contents: [{ role: 'user', parts: [{ text: 'Reply with OK' }] }],
-      generationConfig: { maxOutputTokens: 8, temperature: 0 },
+      generationConfig: { temperature: 0 },
     }),
   });
 
@@ -122,7 +149,7 @@ async function pingGeminiModel(
 
 /**
  * Live tests the user's Gemini or OpenAI API key directly from the browser.
- * For Gemini, also discovers enabled models for that key and picks a working model automatically.
+ * For Gemini, discovers text-capable generateContent models and auto-selects a working model.
  */
 export async function testAIConnection(
   config: AIConfig
@@ -157,7 +184,6 @@ export async function testAIConnection(
 
   try {
     if (config.provider === 'gemini') {
-      // Step 1: List models available to this exact key
       const listRes = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(
           cleanKey
@@ -180,53 +206,71 @@ export async function testAIConnection(
       const generateModels = (listData.models ?? [])
         .filter((m) => m.supportedGenerationMethods?.includes('generateContent'))
         .map((m) => (m.name ?? '').replace(/^models\//, ''))
-        .filter((name) => name.startsWith('gemini-') && !name.includes('embedding') && !name.includes('imagen'));
+        .filter(isTextGeminiModel);
 
-      // Build ordered candidate list: user's chosen model first, then preferred Flash models available on this key
+      // Build ordered text-only candidate list
       const candidates: string[] = [];
       const addCandidate = (m: string) => {
-        if (m && !candidates.includes(m)) candidates.push(m);
+        if (m && isTextGeminiModel(m) && !candidates.includes(m)) {
+          candidates.push(m);
+        }
       };
 
-      if (config.model) addCandidate(config.model);
+      if (config.model && generateModels.includes(config.model)) {
+        addCandidate(config.model);
+      }
       for (const pref of PREFERRED_GEMINI_MODELS) {
         if (generateModels.includes(pref)) addCandidate(pref);
       }
       for (const m of generateModels) {
         if (m.includes('flash')) addCandidate(m);
       }
+      for (const m of generateModels) {
+        addCandidate(m);
+      }
       if (candidates.length === 0) {
         addCandidate('gemini-2.5-flash');
         addCandidate('gemini-2.0-flash');
       }
 
-      let lastStatus = 400;
-      let lastError = 'Model yanıt vermedi.';
+      let primaryStatus = 400;
+      let primaryError = 'Metin modeli yanıt vermedi.';
+      const triedSummary: string[] = [];
 
-      for (const candidate of candidates.slice(0, 4)) {
+      for (const candidate of candidates.slice(0, 8)) {
         const ping = await pingGeminiModel(cleanKey, candidate);
         if (ping.ok) {
           return {
             ok: true,
             resolvedModel: candidate,
-            availableModels: generateModels.slice(0, 12),
+            availableModels: generateModels.slice(0, 15),
             messageTr:
               candidate !== config.model
                 ? `Bağlantı başarılı! Anahtarında çalışan "${candidate}" modeli otomatik seçildi.`
                 : `Bağlantı başarılı! "${candidate}" modeli aktif ve yanıt veriyor.`,
           };
         }
-        lastStatus = ping.status;
-        lastError = ping.errorMessage;
-        // Stop early on hard auth errors (401/403)
+
+        triedSummary.push(`${candidate} (HTTP ${ping.status})`);
+        // Preserve the most informative status (429 quota / 401 / 403 over 404/400)
+        if (
+          triedSummary.length === 1 ||
+          ping.status === 429 ||
+          ping.status === 401 ||
+          ping.status === 403
+        ) {
+          primaryStatus = ping.status;
+          primaryError = ping.errorMessage;
+        }
+
         if (ping.status === 401 || ping.status === 403) break;
       }
 
       return {
         ok: false,
-        rawError: lastError,
-        availableModels: generateModels.slice(0, 12),
-        messageTr: translateApiErrorTr('gemini', lastStatus, lastError),
+        rawError: `${primaryError} | Denenenler: ${triedSummary.join(', ')}`,
+        availableModels: generateModels.slice(0, 15),
+        messageTr: translateApiErrorTr('gemini', primaryStatus, primaryError),
       };
     }
 
