@@ -11,6 +11,15 @@ export {
   type ConnectionTestResult,
 } from './diagnostics';
 
+export {
+  AI_USAGE_EVENT,
+  clearAIAlertStatus,
+  readAIUsageState,
+  resetDailyAIUsageCounter,
+  type AIHealthStatus,
+  type AIUsageState,
+} from './usageGuard';
+
 export type {
   AIService,
   EvaluateWritingInput,

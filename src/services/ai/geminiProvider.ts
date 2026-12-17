@@ -18,6 +18,11 @@ import type {
 import { clampScore, normalizeErrorCategory, parseAIJson } from './jsonParser';
 import { sanitizeApiKey } from './diagnostics';
 import {
+  assertWithinDailyLimit,
+  recordAIFailure,
+  recordAISuccess,
+} from './usageGuard';
+import {
   buildEvaluateWritingPrompt,
   buildMicroReadingPrompt,
   buildRoleplayReplyPrompt,
@@ -127,11 +132,14 @@ export class GeminiAIProvider implements AIService {
     contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }>,
     expectJson: boolean
   ): Promise<string> {
+    assertWithinDailyLimit('gemini');
+
     const modelsToTry = [
       this.model,
       ...FALLBACK_GEMINI_MODELS.filter((m) => m !== this.model),
     ];
 
+    let lastStatus = 500;
     let lastError = 'Gemini API yanıt vermedi.';
 
     for (const modelName of modelsToTry) {
@@ -142,9 +150,11 @@ export class GeminiAIProvider implements AIService {
         expectJson
       );
       if (result.ok) {
+        recordAISuccess('gemini');
         return result.text;
       }
 
+      lastStatus = result.status;
       lastError = result.errorMessage;
       // Retry fallback models only if this specific model is unavailable (404) or quota-limited (429)
       if (result.status !== 404 && result.status !== 429) {
@@ -152,6 +162,7 @@ export class GeminiAIProvider implements AIService {
       }
     }
 
+    recordAIFailure('gemini', lastStatus, lastError);
     throw new Error(lastError);
   }
 

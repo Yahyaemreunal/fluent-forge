@@ -18,6 +18,11 @@ import type {
 import { clampScore, normalizeErrorCategory, parseAIJson } from './jsonParser';
 import { sanitizeApiKey } from './diagnostics';
 import {
+  assertWithinDailyLimit,
+  recordAIFailure,
+  recordAISuccess,
+} from './usageGuard';
+import {
   buildEvaluateWritingPrompt,
   buildMicroReadingPrompt,
   buildRoleplayReplyPrompt,
@@ -51,6 +56,8 @@ export class OpenAIAIProvider implements AIService {
     messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
     expectJson: boolean
   ): Promise<string> {
+    assertWithinDailyLimit('openai');
+
     const response = await fetch('https://api.openai.com/v1/chat/completions', {
       method: 'POST',
       headers: {
@@ -74,9 +81,12 @@ export class OpenAIAIProvider implements AIService {
     }
 
     if (!response.ok) {
-      throw new Error(
-        data.error?.message || rawBody.slice(0, 220) || `OpenAI API hatası (HTTP ${response.status})`
-      );
+      const errorMsg =
+        data.error?.message ||
+        rawBody.slice(0, 220) ||
+        `OpenAI API hatası (HTTP ${response.status})`;
+      recordAIFailure('openai', response.status, errorMsg);
+      throw new Error(errorMsg);
     }
 
     const content = data.choices?.[0]?.message?.content?.trim() ?? '';
@@ -84,6 +94,7 @@ export class OpenAIAIProvider implements AIService {
       throw new Error('OpenAI API boş yanıt döndürdü.');
     }
 
+    recordAISuccess('openai');
     return content;
   }
 

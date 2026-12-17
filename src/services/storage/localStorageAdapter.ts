@@ -21,6 +21,7 @@ const STORAGE_PREFIX = 'fluentforge_v1';
 const KEYS = {
   profile: `${STORAGE_PREFIX}:profile`,
   settings: `${STORAGE_PREFIX}:settings`,
+  sessionApiKey: `${STORAGE_PREFIX}:session_api_key`,
   dailyPlans: `${STORAGE_PREFIX}:daily_plans`,
   srsCards: `${STORAGE_PREFIX}:srs_cards`,
   reviewLogs: `${STORAGE_PREFIX}:review_logs`,
@@ -39,6 +40,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   },
   autoAddMistakesToSRS: false,
   showTranslationsByDefault: false,
+  dailyAIRequestLimit: 60,
+  apiKeyStorageMode: 'local',
 };
 
 /**
@@ -115,22 +118,75 @@ export class LocalStorageRepository implements DataRepository {
     return updated;
   }
 
+  private readSessionApiKey(): string {
+    try {
+      if (typeof window !== 'undefined' && window.sessionStorage) {
+        return window.sessionStorage.getItem(KEYS.sessionApiKey) ?? '';
+      }
+    } catch {
+      // Ignore sessionStorage restrictions
+    }
+    return '';
+  }
+
+  private writeSessionApiKey(key: string): void {
+    try {
+      if (typeof window !== 'undefined' && window.sessionStorage) {
+        if (key) {
+          window.sessionStorage.setItem(KEYS.sessionApiKey, key);
+        } else {
+          window.sessionStorage.removeItem(KEYS.sessionApiKey);
+        }
+      }
+    } catch {
+      // Ignore sessionStorage restrictions
+    }
+  }
+
   // --- App Settings ---
   async getSettings(): Promise<AppSettings> {
     const stored = this.readJson<Partial<AppSettings> | null>(KEYS.settings, null);
-    if (!stored) return { ...DEFAULT_APP_SETTINGS, aiConfig: { ...DEFAULT_APP_SETTINGS.aiConfig } };
+    if (!stored) {
+      return {
+        ...DEFAULT_APP_SETTINGS,
+        aiConfig: { ...DEFAULT_APP_SETTINGS.aiConfig },
+      };
+    }
+
+    const storageMode = stored.apiKeyStorageMode === 'session' ? 'session' : 'local';
+    const mergedAi = {
+      ...DEFAULT_APP_SETTINGS.aiConfig,
+      ...(stored.aiConfig ?? {}),
+    };
+    if (storageMode === 'session') {
+      mergedAi.apiKey = this.readSessionApiKey();
+    }
+
     return {
       ...DEFAULT_APP_SETTINGS,
       ...stored,
-      aiConfig: {
-        ...DEFAULT_APP_SETTINGS.aiConfig,
-        ...(stored.aiConfig ?? {}),
-      },
+      apiKeyStorageMode: storageMode,
+      dailyAIRequestLimit:
+        typeof stored.dailyAIRequestLimit === 'number'
+          ? stored.dailyAIRequestLimit
+          : DEFAULT_APP_SETTINGS.dailyAIRequestLimit,
+      aiConfig: mergedAi,
     };
   }
 
   async saveSettings(settings: AppSettings): Promise<AppSettings> {
-    this.writeJson(KEYS.settings, settings);
+    if (settings.apiKeyStorageMode === 'session') {
+      // Keep API key strictly in sessionStorage (wiped when browser/app closes)
+      this.writeSessionApiKey(settings.aiConfig.apiKey);
+      const persisted: AppSettings = {
+        ...settings,
+        aiConfig: { ...settings.aiConfig, apiKey: '' },
+      };
+      this.writeJson(KEYS.settings, persisted);
+    } else {
+      this.writeSessionApiKey('');
+      this.writeJson(KEYS.settings, settings);
+    }
     return settings;
   }
 
@@ -281,11 +337,20 @@ export class LocalStorageRepository implements DataRepository {
       this.listStudyLogs(),
     ]);
 
+    // SECURITY: Never include raw API keys inside downloadable backup files.
+    const sanitizedSettings: AppSettings = {
+      ...settings,
+      aiConfig: {
+        ...settings.aiConfig,
+        apiKey: '',
+      },
+    };
+
     return {
       schemaVersion: 1,
       exportedAt: new Date().toISOString(),
       profile,
-      settings,
+      settings: sanitizedSettings,
       dailyPlans,
       srsCards,
       reviewLogs,
@@ -295,12 +360,25 @@ export class LocalStorageRepository implements DataRepository {
   }
 
   async importBackup(payload: AppBackupPayload): Promise<void> {
+    const existingSettings = await this.getSettings();
+    const mergedSettings: AppSettings = {
+      ...DEFAULT_APP_SETTINGS,
+      ...payload.settings,
+      aiConfig: {
+        ...DEFAULT_APP_SETTINGS.aiConfig,
+        ...(payload.settings?.aiConfig ?? {}),
+        // Preserve current device's local API key if the backup was redacted
+        apiKey:
+          payload.settings?.aiConfig?.apiKey || existingSettings.aiConfig.apiKey || '',
+      },
+    };
+
     if (payload.profile) {
       this.writeJson(KEYS.profile, payload.profile);
     } else {
       this.storage.removeItem(KEYS.profile);
     }
-    this.writeJson(KEYS.settings, payload.settings);
+    await this.saveSettings(mergedSettings);
     this.writeJson(KEYS.dailyPlans, payload.dailyPlans ?? []);
     this.writeJson(KEYS.srsCards, payload.srsCards ?? []);
     this.writeJson(KEYS.reviewLogs, payload.reviewLogs ?? []);
@@ -310,5 +388,6 @@ export class LocalStorageRepository implements DataRepository {
 
   async clearAll(): Promise<void> {
     Object.values(KEYS).forEach((key) => this.storage.removeItem(key));
+    this.writeSessionApiKey('');
   }
 }

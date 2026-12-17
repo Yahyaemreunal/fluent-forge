@@ -50,6 +50,8 @@ export interface AIConfig {
   model: string;
 }
 
+export type ApiKeyStorageMode = 'local' | 'session';
+
 export interface AppSettings {
   theme: ThemeMode;
   ttsRate: TTSPlaybackRate;
@@ -57,4 +59,8 @@ export interface AppSettings {
   aiConfig: AIConfig;
   autoAddMistakesToSRS: boolean;
   showTranslationsByDefault: boolean;
+  /** Daily max live AI calls (0 = unlimited) to guard against surprise billing. */
+  dailyAIRequestLimit: number;
+  /** 'local' persists across restarts; 'session' wipes key when browser/app closes. */
+  apiKeyStorageMode: ApiKeyStorageMode;
 }

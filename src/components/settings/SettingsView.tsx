@@ -8,9 +8,12 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Gauge,
   KeyRound,
   Loader2,
+  Lock,
   Plus,
+  RotateCcw,
   ShieldCheck,
   Sliders,
   Trash2,
@@ -31,14 +34,20 @@ import {
 import { CEFR_DESCRIPTORS, getTargetLevel } from '@/lib/cefr';
 import {
   AI_PROVIDERS_METADATA,
+  AI_USAGE_EVENT,
+  clearAIAlertStatus,
   detectKeyProvider,
+  readAIUsageState,
+  resetDailyAIUsageCounter,
   sanitizeApiKey,
   testAIConnection,
+  type AIUsageState,
   type ConnectionTestResult,
 } from '@/services/ai';
 import type { AppBackupPayload } from '@/services/storage';
 import type {
   AIProviderType,
+  ApiKeyStorageMode,
   CEFRLevel,
   DailyGoalMinutes,
   InterestTopic,
@@ -79,6 +88,13 @@ export function SettingsView() {
   const [isTestingAI, setIsTestingAI] = useState(false);
   const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
   const [autoSwitchNotice, setAutoSwitchNotice] = useState<string | null>(null);
+  const [aiUsage, setAiUsage] = useState<AIUsageState>(() => readAIUsageState());
+
+  useEffect(() => {
+    const onUsageUpdate = () => setAiUsage(readAIUsageState());
+    window.addEventListener(AI_USAGE_EVENT, onUsageUpdate);
+    return () => window.removeEventListener(AI_USAGE_EVENT, onUsageUpdate);
+  }, []);
 
   useEffect(() => {
     setProvider(settings.aiConfig.provider);
@@ -187,6 +203,7 @@ export function SettingsView() {
       // Save even if user wants to keep their key after seeing diagnostics,
       // and definitely save on success with the verified working model.
       if (result.ok) {
+        clearAIAlertStatus();
         await updateSettings({
           aiConfig: {
             provider: effectiveProvider,
@@ -202,9 +219,32 @@ export function SettingsView() {
     }
   };
 
+  const handleClearApiKeyOnly = async () => {
+    setApiKey('');
+    setTestResult(null);
+    clearAIAlertStatus();
+    await updateSettings({
+      aiConfig: {
+        provider: 'demo',
+        apiKey: '',
+        model: DEFAULT_AI_MODELS.demo,
+      },
+    });
+  };
+
+  const handleStorageModeChange = async (mode: ApiKeyStorageMode) => {
+    await updateSettings({ apiKeyStorageMode: mode });
+  };
+
+  const handleDailyLimitChange = async (limit: number) => {
+    clearAIAlertStatus();
+    await updateSettings({ dailyAIRequestLimit: limit });
+  };
+
   const handleSaveAI = async () => {
     const cleanedKey = sanitizeApiKey(apiKey);
     setApiKey(cleanedKey);
+    clearAIAlertStatus();
     await updateSettings({
       aiConfig: {
         provider,
@@ -490,6 +530,171 @@ export function SettingsView() {
               )}
             </button>
           </div>
+        </div>
+      </section>
+
+      {/* 1b. Security, Spend Guardrail & Quota Protection */}
+      <section className="rounded-2xl border border-zinc-200/80 bg-white p-6 shadow-sm dark:border-zinc-800/80 dark:bg-surface-darkCard">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/15 text-amber-500">
+              <Lock className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-semibold text-zinc-900 dark:text-white">
+                Güvenlik, Kota &amp; Harcama Koruması
+              </h2>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                Beklenmedik API harcamalarını engelle, günlük kullanımını izle ve anahtar saklama güvenliğini yönet.
+              </p>
+            </div>
+          </div>
+
+          <a
+            href={
+              provider === 'openai'
+                ? 'https://platform.openai.com/settings/organization/billing/overview'
+                : 'https://aistudio.google.com/usage'
+            }
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 px-3 py-1.5 text-xs font-medium text-brand-600 hover:bg-zinc-50 dark:border-zinc-700 dark:text-brand-400 dark:hover:bg-zinc-800"
+          >
+            Kota &amp; Faturalandırma <ExternalLink className="h-3.5 w-3.5" />
+          </a>
+        </div>
+
+        {/* Live Daily Request Meter */}
+        <div className="mt-5 rounded-2xl border border-zinc-200/80 bg-zinc-50/80 p-4 dark:border-zinc-800 dark:bg-surface-darkElevated">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+              <Gauge className="h-4 w-4 text-brand-500" />
+              Bugünkü Canlı AI İsteği ({aiUsage.dateKey})
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-xs font-bold text-zinc-900 dark:text-white">
+                {aiUsage.requestsToday} /{' '}
+                {settings.dailyAIRequestLimit === 0
+                  ? '∞'
+                  : settings.dailyAIRequestLimit}
+              </span>
+              {aiUsage.requestsToday > 0 && (
+                <button
+                  type="button"
+                  onClick={() => resetDailyAIUsageCounter()}
+                  title="Günlük sayacı sıfırla"
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 px-2 py-1 text-[11px] text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                >
+                  <RotateCcw className="h-3 w-3" /> Sıfırla
+                </button>
+              )}
+            </div>
+          </div>
+
+          {settings.dailyAIRequestLimit > 0 && (
+            <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+              <div
+                className={`h-full rounded-full transition-all ${
+                  aiUsage.requestsToday >= settings.dailyAIRequestLimit
+                    ? 'bg-rose-500'
+                    : aiUsage.requestsToday >=
+                        Math.ceil(settings.dailyAIRequestLimit * 0.8)
+                      ? 'bg-amber-500'
+                      : 'bg-emerald-500'
+                }`}
+                style={{
+                  width: `${Math.min(
+                    100,
+                    Math.round(
+                      (aiUsage.requestsToday / settings.dailyAIRequestLimit) * 100
+                    )
+                  )}%`,
+                }}
+              />
+            </div>
+          )}
+
+          <p className="mt-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+            Limitin %80&apos;ine ulaşınca sarı uyarı, %100&apos;üne ulaşınca kırmızı koruma bandı açılır ve yeni ücretli/canlı istekler otomatik durdurulur. Gemini/OpenAI HTTP 429 (kota/bakiye bitti) döndüğünde de anında bildirim alırsın.
+          </p>
+        </div>
+
+        {/* Daily Limit + Storage Mode */}
+        <div className="mt-5 grid gap-5 sm:grid-cols-2">
+          <div>
+            <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+              Günlük Güvenli İstek Limiti
+            </span>
+            <div className="mt-2 grid grid-cols-4 gap-2">
+              {[
+                { value: 30, label: '30' },
+                { value: 60, label: '60' },
+                { value: 120, label: '120' },
+                { value: 0, label: 'Sınırsız' },
+              ].map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => void handleDailyLimitChange(opt.value)}
+                  className={`rounded-xl border py-2 text-xs font-semibold transition ${
+                    settings.dailyAIRequestLimit === opt.value
+                      ? 'border-brand-500 bg-brand-500/15 text-brand-600 dark:text-brand-300'
+                      : 'border-zinc-200 text-zinc-600 dark:border-zinc-800 dark:text-zinc-400'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+              API Anahtarı Saklama Güvenliği
+            </span>
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => void handleStorageModeChange('local')}
+                className={`rounded-xl border px-3 py-2 text-left text-xs transition ${
+                  settings.apiKeyStorageMode === 'local'
+                    ? 'border-brand-500 bg-brand-500/15 text-brand-600 dark:text-brand-300'
+                    : 'border-zinc-200 text-zinc-600 dark:border-zinc-800 dark:text-zinc-400'
+                }`}
+              >
+                <div className="font-semibold">Bu Cihazda Kalıcı</div>
+                <div className="text-[10px] opacity-75">Kendi telefonun için</div>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleStorageModeChange('session')}
+                className={`rounded-xl border px-3 py-2 text-left text-xs transition ${
+                  settings.apiKeyStorageMode === 'session'
+                    ? 'border-brand-500 bg-brand-500/15 text-brand-600 dark:text-brand-300'
+                    : 'border-zinc-200 text-zinc-600 dark:border-zinc-800 dark:text-zinc-400'
+                }`}
+              >
+                <div className="font-semibold">Kapanınca Sil</div>
+                <div className="text-[10px] opacity-75">Ortak cihazlar için</div>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-zinc-200/70 pt-4 text-xs dark:border-zinc-800/70">
+          <span className="text-zinc-500 dark:text-zinc-400">
+            <strong className="text-zinc-700 dark:text-zinc-200">Otomatik Maskeleme Aktif:</strong>{' '}
+            JSON yedek dosyalarına API anahtarın asla dahil edilmez.
+          </span>
+          {settings.aiConfig.apiKey && (
+            <button
+              type="button"
+              onClick={() => void handleClearApiKeyOnly()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/30 px-3 py-1.5 text-xs font-medium text-rose-600 transition hover:bg-rose-500/10 dark:text-rose-400"
+            >
+              <Trash2 className="h-3.5 w-3.5" /> Yalnızca API Anahtarını Sil
+            </button>
+          )}
         </div>
       </section>
 
